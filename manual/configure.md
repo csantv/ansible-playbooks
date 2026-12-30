@@ -32,16 +32,18 @@ $ wget -O .zshrc.local https://grml.org/console/zshrc.local
 $ sudo chsh -s /bin/zsh admin
 ```
 
-### Configure IPv6
+### Configure Network Manager
 
 ```shell
 $ IPV6_IP=<some ip>/64
 $ sudo nmcli connection modify "Wired connection 1" \
     connection.id public \
+    ipv4.dns "1.1.1.1" ipv4.ignore-auto-dns yes \
     ipv6.method manual \
     ipv6.addresses "$IPV6_IP" \
-    ipv6.gateway fe80::1
-$ sudo nmcli connection up public
+    ipv6.gateway fe80::1 \
+    ipv6.dns "2606:4700:4700::1111" ipv6.ignore-auto-dns yes
+$ sudo nmcli device reapply enp7s0
 ```
 
 ### Configure local IPv4
@@ -98,5 +100,85 @@ EOF
 $ sudo sysctl --system
 ```
 
-### Configure nftables
+### Extend partition & pv
 
+```shell
+$ sudo growpart /dev/vda 3
+$ sudo pvresize /dev/vda3
+```
+
+### Extend lv only in control plane
+
+```shell
+$ sudo lvextend -l +100%FREE -r /dev/rootvg/rootlv
+```
+
+### Configure zram for swap
+
+```shell
+$ sudo dnf install zram-generator
+$ sudo tee /etc/systemd/zram-generator.conf > /dev/null <<'EOF'
+[zram0]
+compression-algorithm = zstd
+zram-size = ram / 2
+EOF
+$ sudo systemctl daemon-reload
+```
+
+### Configure nftables workers, leave nftables control plane as is
+
+```shell
+$ sudo tee /etc/nftables/host-firewall.nft > /dev/null <<'EOF'
+define WAN = "enp7s0"
+
+add table inet host_firewall
+delete table inet host_firewall
+
+table inet host_firewall {
+    set oci_endpoints {
+        type ipv4_addr
+        elements = {
+            <REDACTED>,
+            <REDACTED>
+        }
+    }
+
+    chain input {
+        type filter hook input priority filter;
+        policy accept;
+
+        iifname $WAN jump wan_input
+    }
+
+    chain wan_input {
+        # Established connections
+        ct state established,related accept
+        ct state invalid drop
+
+        # ICMP
+        meta l4proto { icmp, ipv6-icmp } accept
+
+        # SSH
+        tcp dport 22 accept
+
+        # HTTP / HTTPS
+        tcp dport { 80, 443 } accept
+
+        # HTTP/3 (QUIC)
+        udp dport 443 accept
+
+        # OCI IPsec
+        ip saddr @oci_endpoints udp dport { 500, 4500 } accept
+        ip saddr @oci_endpoints ip protocol esp accept
+
+        # Default deny
+        counter drop
+    }
+}
+EOF
+$ sudo tee /etc/sysconfig/nftables.conf > /dev/null <<'EOF'
+include "/etc/nftables/host-firewall.nft"
+EOF
+$ sudo nft flush ruleset
+$ sudo systemctl restart nftables
+```
