@@ -16,8 +16,11 @@ $ sudo systemctl restart sshd
 
 ```shell
 $ sudo tuned-adm off
-$ sudo systemctl disable --now tuned rsyslog gssproxy
+$ sudo systemctl disable --now tuned rsyslog
 $ sudo systemctl mask fwupd.service
+$ sudo systemctl mask gssproxy.service
+$ sudo systemctl disable --now kdump
+$ sudo grubby --update-kernel=ALL --remove-args="crashkernel"
 ```
 
 ### Configure ZSH with GRML ZSH
@@ -181,4 +184,27 @@ include "/etc/nftables/host-firewall.nft"
 EOF
 $ sudo nft flush ruleset
 $ sudo systemctl restart nftables
+```
+
+### Configure journald
+
+```shell
+$ sudo mkdir -p /etc/systemd/journald.conf.d
+$ sudo tee /etc/systemd/journald.conf.d/90-storage.conf > /dev/null <<'EOF'
+[Journal]
+Storage=persistent
+Compress=yes
+SystemMaxUse=5G
+SystemKeepFree=5G
+SystemMaxFileSize=64M
+MaxRetentionSec=14day
+EOF
+$ sudo systemctl restart systemd-journald
+$ sudo journalctl --flush
+```
+
+### Reboot
+
+```shell
+$ sudo reboot
 ```
